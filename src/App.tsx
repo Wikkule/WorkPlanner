@@ -15,6 +15,8 @@ import {
   Copy,
   Check,
   Shuffle,
+  ExternalLink,
+  X,
 } from 'lucide-react';
 import type {
   AvailabilityMark,
@@ -118,6 +120,13 @@ export default function App() {
 
   const [exportOpen, setExportOpen] = useState(false);
   const [copiedCity, setCopiedCity] = useState<CityId | null>(null);
+  const [pasteInfo, setPasteInfo] = useState<{
+    city: CityId;
+    sheetName: string;
+    startCell: string;
+    endCell: string;
+    sheetUrl?: string;
+  } | null>(null);
 
   const applyMergedDataset = useCallback(
     (warsawWb: ParsedWorkbookData | null, lodzWb: ParsedWorkbookData | null) => {
@@ -201,6 +210,12 @@ export default function App() {
     () => availabilityMarks.filter((m) => m.date.startsWith(monthPrefix)),
     [availabilityMarks, monthPrefix]
   );
+
+  // Invalidate the "paste this into Google Sheets" banner whenever the displayed
+  // schedule changes underneath it, since the copied TSV would no longer match.
+  useEffect(() => {
+    setPasteInfo(null);
+  }, [yearMonth, monthShifts, monthMarks]);
 
   // Live employee hour summaries (always up to date even after manual edits)
   const employeeSummaries = useMemo(() => {
@@ -393,8 +408,8 @@ export default function App() {
   };
 
   const handleCopyTsv = async (city: CityId) => {
-    const layout =
-      (city === 'warsaw' ? warsawWbRef.current?.layout : lodzWbRef.current?.layout) ?? null;
+    const wb = city === 'warsaw' ? warsawWbRef.current : lodzWbRef.current;
+    const layout = wb?.layout ?? null;
     const payload = buildGoogleSheetsClipboardPayload({
       city,
       days,
@@ -405,7 +420,15 @@ export default function App() {
     });
     await copyScheduleToGoogleSheets(payload);
     setCopiedCity(city);
+    setPasteInfo({
+      city,
+      sheetName: layout?.targetSheetName ?? 'Wszyscy grafik',
+      startCell: payload.targetStartCell,
+      endCell: payload.targetEndCell,
+      sheetUrl: city === 'warsaw' ? sources.warsawUrl : sources.lodzUrl,
+    });
     setTimeout(() => setCopiedCity(null), 2000);
+    setExportOpen(false);
   };
 
   const keyTargets = useMemo(() => {
@@ -614,6 +637,42 @@ export default function App() {
                 Tip: Check sharing settings (&quot;Anyone with the link → Viewer&quot;) or upload the local <code>.xlsx</code> in the <strong>Settings</strong> tab.
               </div>
             </div>
+          </div>
+        )}
+
+        {/* Paste-Back Instructions After Copy */}
+        {pasteInfo && (
+          <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs flex items-start gap-2.5">
+            <Check className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+            <div className="flex-1">
+              <div className="font-semibold">
+                Copied {pasteInfo.city === 'warsaw' ? 'Warsaw' : 'Port Łódź'} table — paste it into Google Sheets
+              </div>
+              <div className="mt-0.5 opacity-90">
+                Open the <strong>{pasteInfo.sheetName}</strong> tab, click cell{' '}
+                <code className="px-1 py-0.5 rounded bg-emerald-100 font-mono">{pasteInfo.startCell}</code>, then{' '}
+                <kbd className="px-1 py-0.5 rounded bg-white border border-emerald-300 font-mono">Ctrl/Cmd+V</kbd>.
+                This fills through <code className="px-1 py-0.5 rounded bg-emerald-100 font-mono">{pasteInfo.endCell}</code>{' '}
+                and overwrites those cells with colors &amp; formulas intact — Google Sheets will warn you before overwriting existing data; confirm to proceed.
+              </div>
+              {pasteInfo.sheetUrl && (
+                <a
+                  href={pasteInfo.sheetUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-1.5 inline-flex items-center gap-1 text-emerald-700 font-medium hover:underline"
+                >
+                  Open the sheet <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
+            </div>
+            <button
+              onClick={() => setPasteInfo(null)}
+              className="p-1 rounded hover:bg-emerald-100 text-emerald-600"
+              aria-label="Dismiss"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 

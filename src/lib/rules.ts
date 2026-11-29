@@ -113,18 +113,20 @@ export interface DefaultEmployeeRule {
   allowedWeekdays?: number[];
   isManager?: boolean;
   allLocations?: boolean;
+  onlyLocations?: LocationId[];
 }
 
 /**
  * Known business rules per employee (matched by normalized name prefix/exact).
- * - Iwona Kawka, Anastasia Lushnikova: min 185h, max 200h
+ * - Iwona Kawka: min 185h, max 200h, Arkadia only (not Mokotów)
+ * - Anastasia Lushnikova: min 185h, max 200h
  * - Valeriia Ogrodnicha: 70h–90h, manager, available at all 3 locations
  * - Mariia Bilatchuk: Thu–Sun only, max 200h (special condition, no 145h min)
  * - Everyone else: min 145h, max 200h
  */
 export function getDefaultEmployeeRule(normalizedName: string): DefaultEmployeeRule {
   if (normalizedName.includes('iwona kawka')) {
-    return { minHours: 185, maxHours: 200 };
+    return { minHours: 185, maxHours: 200, onlyLocations: ['arkadia'] };
   }
   if (normalizedName.includes('anastasia lushnikova')) {
     return { minHours: 185, maxHours: 200 };
@@ -141,11 +143,14 @@ export function getDefaultEmployeeRule(normalizedName: string): DefaultEmployeeR
 
 export function applyDefaultRulesToEmployee(emp: Employee): Employee {
   const rule = getDefaultEmployeeRule(emp.id);
-  const allowed = new Set<LocationId>(emp.allowedLocations);
+  let allowed = new Set<LocationId>(emp.allowedLocations);
   if (rule.allLocations) {
     allowed.add('arkadia');
     allowed.add('mokotow');
     allowed.add('lodz');
+  }
+  if (rule.onlyLocations) {
+    allowed = new Set<LocationId>(rule.onlyLocations);
   }
   return {
     ...emp,

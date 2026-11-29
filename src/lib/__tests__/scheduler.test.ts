@@ -67,7 +67,7 @@ describe('Auto-scheduler constraints & XLSX roundtrip', () => {
       id: 'iwona kawka',
       name: 'Iwona Kawka',
       homeLocation: 'arkadia',
-      allowedLocations: ['arkadia', 'mokotow'],
+      allowedLocations: ['arkadia'],
       active: true,
     }),
     applyDefaultRulesToEmployee({
@@ -243,6 +243,9 @@ describe('Auto-scheduler constraints & XLSX roundtrip', () => {
     for (const s of shifts.filter((x) => x.employeeId === 'mariia bilatchuk')) {
       expect([0, 4, 5, 6]).toContain(dayByDate[s.date].weekday);
     }
+
+    // Iwona Kawka only works at Arkadia, never Mokotów
+    expect(shifts.some((s) => s.employeeId === 'iwona kawka' && s.location === 'mokotow')).toBe(false);
 
     // Hour constraints
     expect(report.employeeSummaries['iwona kawka'].totalHours).toBeGreaterThanOrEqual(185);
