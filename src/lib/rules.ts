@@ -3,17 +3,9 @@ import type {
   DayDemand,
   Employee,
   LocationId,
-  SheetSources,
   ShiftTemplate,
   ShiftType,
 } from '../types/schedule';
-
-export const DEFAULT_SHEET_SOURCES: SheetSources = {
-  warsawUrl:
-    'https://docs.google.com/spreadsheets/d/1yrApIXegHpvvaiA4tLpm40RWi0WzA7q2gbySHffXrdU/edit?usp=drive_link',
-  lodzUrl:
-    'https://docs.google.com/spreadsheets/d/1u2NYLgGUp_SqzJNmaWq1wiVzzb0Eppqxjd8WckLkQPY/edit?usp=sharing',
-};
 
 export const LOCATION_META: Record<
   LocationId,
@@ -125,22 +117,26 @@ export interface DefaultEmployeeRule {
 
 /**
  * Known business rules per employee (matched by normalized name prefix/exact).
+ * - Iwona Kawka, Anastasia Lushnikova: min 185h, max 200h
+ * - Valeriia Ogrodnicha: 70h–90h, manager, available at all 3 locations
+ * - Mariia Bilatchuk: Thu–Sun only, max 200h (special condition, no 145h min)
+ * - Everyone else: min 145h, max 200h
  */
 export function getDefaultEmployeeRule(normalizedName: string): DefaultEmployeeRule {
   if (normalizedName.includes('iwona kawka')) {
-    return { minHours: 185 };
+    return { minHours: 185, maxHours: 200 };
   }
   if (normalizedName.includes('anastasia lushnikova')) {
-    return { minHours: 185 };
+    return { minHours: 185, maxHours: 200 };
   }
   if (normalizedName.includes('valeriia ogrodnicha')) {
     return { minHours: 70, maxHours: 90, isManager: true, allLocations: true };
   }
   if (normalizedName.includes('mariia bilatchuk')) {
     // Thursday (4), Friday (5), Saturday (6), Sunday (0)
-    return { allowedWeekdays: [0, 4, 5, 6] };
+    return { allowedWeekdays: [0, 4, 5, 6], maxHours: 200 };
   }
-  return {};
+  return { minHours: 145, maxHours: 200 };
 }
 
 export function applyDefaultRulesToEmployee(emp: Employee): Employee {

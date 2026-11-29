@@ -97,6 +97,7 @@ export interface SolverReport {
 }
 
 export interface SheetSources {
-  warsawUrl: string;
-  lodzUrl: string;
+  warsawUrl?: string;
+  lodzUrl?: string;
+  appsScriptUrl?: string;
 }

@@ -27,7 +27,7 @@ import type {
   ShiftEntry,
   SolverReport,
 } from './types/schedule';
-import { DEFAULT_SHEET_SOURCES, formatHours, getDayDemand } from './lib/rules';
+import { formatHours, getDayDemand } from './lib/rules';
 import { getDaysInMonth, MONTH_NAMES_EN } from './lib/polishCalendar';
 import {
   fetchGoogleSheetXlsx,
@@ -36,7 +36,11 @@ import {
   type ParsedWorkbookData,
 } from './lib/xlsxParser';
 import { generateMonthSchedule } from './lib/scheduler';
-import { buildScheduleTsv, buildScheduleXlsx } from './lib/xlsxExporter';
+import {
+  buildGoogleSheetsClipboardPayload,
+  buildScheduleXlsx,
+  copyScheduleToGoogleSheets,
+} from './lib/xlsxExporter';
 import { ScheduleGrid } from './components/ScheduleGrid';
 import { CoverageView } from './components/CoverageView';
 import { EmployeesPanel } from './components/EmployeesPanel';
@@ -64,14 +68,12 @@ function loadSavedSources(): SheetSources {
     const raw = localStorage.getItem(STORAGE_SOURCES_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<SheetSources>;
-      if (parsed.warsawUrl && parsed.lodzUrl) {
-        return { warsawUrl: parsed.warsawUrl, lodzUrl: parsed.lodzUrl };
-      }
+      return { warsawUrl: parsed.warsawUrl, lodzUrl: parsed.lodzUrl };
     }
   } catch {
     // ignore
   }
-  return DEFAULT_SHEET_SOURCES;
+  return {};
 }
 
 function loadEmployeeOverrides(): Record<string, Partial<Employee>> {
@@ -391,13 +393,17 @@ export default function App() {
   };
 
   const handleCopyTsv = async (city: CityId) => {
-    const tsv = buildScheduleTsv({
+    const layout =
+      (city === 'warsaw' ? warsawWbRef.current?.layout : lodzWbRef.current?.layout) ?? null;
+    const payload = buildGoogleSheetsClipboardPayload({
       city,
       days,
       employees,
       shifts: monthShifts,
+      availabilityMarks: monthMarks,
+      layout,
     });
-    await navigator.clipboard.writeText(tsv);
+    await copyScheduleToGoogleSheets(payload);
     setCopiedCity(city);
     setTimeout(() => setCopiedCity(null), 2000);
   };
@@ -569,6 +575,34 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1 max-w-[1600px] w-full mx-auto px-4 sm:px-6 py-4 space-y-4">
+        {/* Missing Sheet URLs Alert */}
+        {(!sources.warsawUrl || !sources.lodzUrl) && (
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+            <div>
+              <div className="font-semibold">
+                No Google Sheet URL configured
+                {!sources.warsawUrl && !sources.lodzUrl
+                  ? ' for Warsaw or Port Łódź'
+                  : !sources.warsawUrl
+                    ? ' for Warsaw'
+                    : ' for Port Łódź'}
+              </div>
+              <div className="mt-0.5 opacity-90">
+                WorkPlanner stores no sheet links by default — paste your own in the{' '}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('settings')}
+                  className="underline font-medium hover:text-amber-700"
+                >
+                  Settings
+                </button>{' '}
+                tab (or upload a local <code>.xlsx</code> there) before syncing or generating a schedule.
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Sync Error Alert */}
         {syncError && (
           <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2.5">

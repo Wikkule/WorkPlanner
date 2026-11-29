@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { RefreshCw, Upload, ExternalLink, RotateCcw } from 'lucide-react';
+import { RefreshCw, Upload, ExternalLink, RotateCcw, AlertTriangle } from 'lucide-react';
 import type { SheetSources } from '../types/schedule';
-import { DEFAULT_SHEET_SOURCES, SHIFT_TEMPLATES } from '../lib/rules';
+import { SHIFT_TEMPLATES } from '../lib/rules';
 
 interface SettingsPanelProps {
   sources: SheetSources;
@@ -20,12 +20,15 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   onResetAll,
   isSyncing,
 }) => {
-  const [warsawUrl, setWarsawUrl] = useState(sources.warsawUrl);
-  const [lodzUrl, setLodzUrl] = useState(sources.lodzUrl);
+  const [warsawUrl, setWarsawUrl] = useState(sources.warsawUrl ?? '');
+  const [lodzUrl, setLodzUrl] = useState(sources.lodzUrl ?? '');
 
   const handleSaveUrls = (e: React.FormEvent) => {
     e.preventDefault();
-    onUpdateSources({ warsawUrl: warsawUrl.trim(), lodzUrl: lodzUrl.trim() });
+    onUpdateSources({
+      warsawUrl: warsawUrl.trim() || undefined,
+      lodzUrl: lodzUrl.trim() || undefined,
+    });
   };
 
   return (
@@ -35,6 +38,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         <div>
           <h2 className="text-sm font-semibold text-slate-800">Google Sheets Sources</h2>
           <p className="text-xs text-slate-500 mt-0.5">
+            No sheet links are stored anywhere in this app &mdash; paste your own below. They're kept only in this browser's local storage.
             Files must be shared as <strong>Anyone with the link → Viewer</strong>. WorkPlanner fetches the live <code>.xlsx</code> directly in your browser to preserve cell color coding.
           </p>
         </div>
@@ -43,41 +47,57 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           <div>
             <label className="flex items-center justify-between text-xs font-medium text-slate-700 mb-1">
               <span>Warsaw Sheet (Arkadia & Mokotów)</span>
-              <a
-                href={warsawUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 text-indigo-600 hover:underline"
-              >
-                Open <ExternalLink className="w-3 h-3" />
-              </a>
+              {warsawUrl && (
+                <a
+                  href={warsawUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-indigo-600 hover:underline"
+                >
+                  Open <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
             </label>
             <input
               type="url"
               value={warsawUrl}
+              placeholder="https://docs.google.com/spreadsheets/d/…"
               onChange={(e) => setWarsawUrl(e.target.value)}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
+            {!warsawUrl && (
+              <p className="mt-1 flex items-center gap-1 text-[11px] text-amber-700">
+                <AlertTriangle className="w-3 h-3" /> Missing — Warsaw data won't sync until this is set.
+              </p>
+            )}
           </div>
 
           <div>
             <label className="flex items-center justify-between text-xs font-medium text-slate-700 mb-1">
               <span>Port Łódź Sheet</span>
-              <a
-                href={lodzUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 text-indigo-600 hover:underline"
-              >
-                Open <ExternalLink className="w-3 h-3" />
-              </a>
+              {lodzUrl && (
+                <a
+                  href={lodzUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-indigo-600 hover:underline"
+                >
+                  Open <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
             </label>
             <input
               type="url"
               value={lodzUrl}
+              placeholder="https://docs.google.com/spreadsheets/d/…"
               onChange={(e) => setLodzUrl(e.target.value)}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
+            {!lodzUrl && (
+              <p className="mt-1 flex items-center gap-1 text-[11px] text-amber-700">
+                <AlertTriangle className="w-3 h-3" /> Missing — Port Łódź data won't sync until this is set.
+              </p>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -95,17 +115,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
               Fetch Now
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setWarsawUrl(DEFAULT_SHEET_SOURCES.warsawUrl);
-                setLodzUrl(DEFAULT_SHEET_SOURCES.lodzUrl);
-                onUpdateSources(DEFAULT_SHEET_SOURCES);
-              }}
-              className="text-xs text-slate-500 hover:text-slate-700 px-2 py-1"
-            >
-              Restore default links
             </button>
           </div>
         </form>

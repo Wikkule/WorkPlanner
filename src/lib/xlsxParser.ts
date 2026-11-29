@@ -13,6 +13,17 @@ import {
   normalizeEmployeeId,
 } from './rules';
 
+export interface SheetLayoutMeta {
+  rawBuffer: ArrayBuffer;
+  targetSheetPath: string;
+  targetSheetName: string;
+  maxCol: number;
+  dateCols: number[]; // e.g. [1, 58] in Warsaw, [1] in Łódź
+  employeeCols: Array<{ col: number; employeeId: string; homeSection: LocationId }>;
+  blankBlockCols: number[]; // start col of unused 4-col employee blocks (e.g. AT=46, BB=54)
+  dateToRow: Record<string, number>; // YYYY-MM-DD -> 1-based Excel row index
+}
+
 export interface ParsedWorkbookData {
   sourceKind: 'warsaw' | 'lodz';
   employees: Employee[];
@@ -20,6 +31,7 @@ export interface ParsedWorkbookData {
   availabilityMarks: AvailabilityMark[];
   availableMonths: string[]; // YYYY-MM sorted
   sheetColorHints: Record<string, 'green' | 'yellow'>;
+  layout: SheetLayoutMeta;
 }
 
 export interface MergedScheduleDataset {
@@ -126,31 +138,55 @@ function normalizeRgb(rgb: string | null): string | null {
   return up.length === 8 ? up.slice(2) : up; // strip alpha FF -> 6-char RRGGBB
 }
 
+function parseRgbChannels(rgb: string | null): [number, number, number] | null {
+  const hex = normalizeRgb(rgb);
+  if (!hex || hex.length !== 6) return null;
+  const r = parseInt(hex.slice(0, 2), 16);
+  const g = parseInt(hex.slice(2, 4), 16);
+  const b = parseInt(hex.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return null;
+  return [r, g, b];
+}
+
 function isWhiteOrNoFill(cell: RawCell | undefined): boolean {
   if (!cell) return true;
   if (cell.patternType === 'none' || cell.patternType === '') return true;
-  const hex = normalizeRgb(cell.fillRgb);
-  return hex === null || hex === 'FFFFFF';
+  const ch = parseRgbChannels(cell.fillRgb);
+  if (!ch) return true;
+  const [r, g, b] = ch;
+  return r >= 245 && g >= 245 && b >= 245;
 }
 
 function isMagenta(cell: RawCell | undefined): boolean {
-  const hex = normalizeRgb(cell?.fillRgb ?? null);
-  return hex === 'FF00FF';
+  const ch = parseRgbChannels(cell?.fillRgb ?? null);
+  if (!ch) return false;
+  const [r, g, b] = ch;
+  // Matches pure #FF00FF as well as shifted shades like #FB00FF, #E000E0 (never light pink #FFCCCC)
+  return r >= 180 && g <= 95 && b >= 180;
 }
 
 function isCyan(cell: RawCell | undefined): boolean {
-  const hex = normalizeRgb(cell?.fillRgb ?? null);
-  return hex === '00FFFF';
+  const ch = parseRgbChannels(cell?.fillRgb ?? null);
+  if (!ch) return false;
+  const [r, g, b] = ch;
+  // Matches pure #00FFFF as well as shifted shades like #21FFFF
+  return r <= 95 && g >= 190 && b >= 190;
 }
 
 function isGreen(cell: RawCell | undefined): boolean {
-  const hex = normalizeRgb(cell?.fillRgb ?? null);
-  return hex === 'D9EAD3';
+  const ch = parseRgbChannels(cell?.fillRgb ?? null);
+  if (!ch) return false;
+  const [r, g, b] = ch;
+  // Matches light green trading Sunday fills (#D9EAD3, #D1E6C9, etc.)
+  return g >= 180 && g > r + 10 && g > b + 10;
 }
 
 function isYellow(cell: RawCell | undefined): boolean {
-  const hex = normalizeRgb(cell?.fillRgb ?? null);
-  return hex === 'FFFFCC' || hex === 'FFF2CC';
+  const ch = parseRgbChannels(cell?.fillRgb ?? null);
+  if (!ch) return false;
+  const [r, g, b] = ch;
+  // Matches light yellow closed day fills (#FFFFCC, #FFFFC1, #FFF2CC)
+  return r >= 235 && g >= 230 && b <= 215 && b >= 120;
 }
 
 function decodeXml(bytes: Uint8Array): Document {
@@ -212,6 +248,7 @@ export function parseScheduleXlsx(
 
   // 3. Locate the main schedule sheet ('Wszyscy grafik' or first sheet)
   let targetSheetPath = 'xl/worksheets/sheet1.xml';
+  let targetSheetName = 'Wszyscy grafik';
   if (files['xl/workbook.xml'] && files['xl/_rels/workbook.xml.rels']) {
     const wbDoc = decodeXml(files['xl/workbook.xml']);
     const relsDoc = decodeXml(files['xl/_rels/workbook.xml.rels']);
@@ -226,6 +263,7 @@ export function parseScheduleXlsx(
       sheets.find((s) => (s.getAttribute('name') ?? '').toLowerCase().includes('grafik')) ??
       sheets[0];
     if (chosen) {
+      targetSheetName = chosen.getAttribute('name') ?? targetSheetName;
       const rid =
         chosen.getAttribute('r:id') ??
         chosen.getAttributeNS(
@@ -307,12 +345,14 @@ export function parseScheduleXlsx(
   }
 
   const empCols: EmployeeColMeta[] = [];
+  const dateCols: number[] = [];
   const sortedRow2Cols = Array.from(row2.keys()).sort((a, b) => a - b);
 
   for (const col of sortedRow2Cols) {
     const rawName = (row2.get(col)?.val ?? '').trim();
     if (!rawName) continue;
     if (rawName.toLowerCase().startsWith('dzień') || rawName.toLowerCase() === 'dzien') {
+      dateCols.push(col);
       continue;
     }
 
@@ -342,11 +382,35 @@ export function parseScheduleXlsx(
     empCols.push({ employee: emp, col, homeSection: homeLocation });
   }
 
+  // Detect maxCol and any unused 4-column employee blocks between dateCols (e.g. AU-AX, BC-BF in Warsaw)
+  const allKnownCols = [
+    ...dateCols,
+    ...empCols.map((m) => m.col + 3),
+  ];
+  const maxCol = allKnownCols.length > 0 ? Math.max(...allKnownCols) : 1;
+  const dateColSet = new Set(dateCols);
+  const empColSet = new Set(empCols.map((m) => m.col));
+  const blankBlockCols: number[] = [];
+  let scanCol = 1;
+  while (scanCol <= maxCol) {
+    if (dateColSet.has(scanCol)) {
+      scanCol += 1;
+    } else if (empColSet.has(scanCol)) {
+      scanCol += 4;
+    } else if (scanCol + 3 <= maxCol) {
+      blankBlockCols.push(scanCol);
+      scanCol += 4;
+    } else {
+      scanCol += 1;
+    }
+  }
+
   // 5. Parse all date rows
   const shifts: ShiftEntry[] = [];
   const availabilityMarks: AvailabilityMark[] = [];
   const monthSet = new Set<string>();
   const sheetColorHints: Record<string, 'green' | 'yellow'> = {};
+  const dateToRow: Record<string, number> = {};
   const city: CityId = sourceKind === 'lodz' ? 'lodz' : 'warsaw';
 
   const sortedRowIndices = Array.from(rows.keys())
@@ -361,6 +425,7 @@ export function parseScheduleXlsx(
     const isoDate = excelSerialToIsoDate(Number(dateCell.val));
     if (!isoDate) continue;
 
+    dateToRow[isoDate] = rIdx;
     monthSet.add(isoDate.slice(0, 7));
 
     // Check row-level green (trading Sunday) or yellow (closed day) hints
@@ -447,6 +512,20 @@ export function parseScheduleXlsx(
     availabilityMarks,
     availableMonths: Array.from(monthSet).sort(),
     sheetColorHints,
+    layout: {
+      rawBuffer: buffer.slice(0),
+      targetSheetPath,
+      targetSheetName,
+      maxCol,
+      dateCols,
+      employeeCols: empCols.map((m) => ({
+        col: m.col,
+        employeeId: m.employee.id,
+        homeSection: m.homeSection,
+      })),
+      blankBlockCols,
+      dateToRow,
+    },
   };
 }
 

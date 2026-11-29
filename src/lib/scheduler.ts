@@ -226,51 +226,61 @@ export function generateMonthSchedule(input: SolverInput): SolverOutput {
   });
 
   // Compute target average hours per pool for balanced distribution
+  // Regular staff = active non-managers without high-min special targets (e.g. <= 160h min)
+  const isRegularStaff = (e: Employee) =>
+    e.active && !e.isManager && (!e.minHours || e.minHours <= 160) && !e.allowedWeekdays;
+
   const warsawPool = input.employees.filter(
     (e) =>
-      e.active &&
-      !e.maxHours &&
-      !e.minHours &&
+      isRegularStaff(e) &&
       (e.allowedLocations.includes('arkadia') || e.allowedLocations.includes('mokotow')) &&
       !e.allowedLocations.includes('lodz')
   );
   const lodzPool = input.employees.filter(
-    (e) => e.active && !e.maxHours && !e.minHours && e.allowedLocations.includes('lodz')
+    (e) => isRegularStaff(e) && e.allowedLocations.includes('lodz')
   );
 
   // Estimate target hours for regular employees in each pool
   const estimatePoolTarget = (pool: Employee[], locs: LocationId[]): number => {
-    if (pool.length === 0) return 150;
+    if (pool.length === 0) return 155;
     const totalNeededHrs =
       lockedShifts
         .filter((s) => locs.includes(s.location))
         .reduce((acc, s) => acc + s.hours, 0) +
       slots.filter((s) => locs.includes(s.location)).reduce((acc, s) => acc + s.hours, 0);
-    // Subtract min-target and capped employees' expected share
     let reserved = 0;
     for (const e of input.employees) {
       if (!e.active) continue;
       const inLoc = e.allowedLocations.some((l) => locs.includes(l));
       if (!inLoc) continue;
-      if (e.minHours && !e.maxHours) reserved += e.minHours + 4;
-      else if (e.maxHours) {
-        // Manager split proportionally across cities
+      if (e.isManager && e.maxHours) {
         const share = locs.includes('lodz') ? 25 : 55;
         reserved += Math.min(e.maxHours, share);
+      } else if (e.minHours && e.minHours > 160) {
+        reserved += e.minHours + 3;
+      } else if (e.allowedWeekdays) {
+        reserved += 95;
       }
     }
     const rem = Math.max(0, totalNeededHrs - reserved);
-    return Math.max(80, rem / pool.length);
+    return Math.min(192, Math.max(148, rem / pool.length));
   };
 
   const warsawTarget = estimatePoolTarget(warsawPool, ['arkadia', 'mokotow']);
   const lodzTarget = estimatePoolTarget(lodzPool, ['lodz']);
 
   const getEmployeeTarget = (emp: Employee): number => {
-    if (emp.minHours && emp.maxHours) return (emp.minHours + emp.maxHours) / 2;
-    if (emp.minHours) return emp.minHours + 3;
-    if (emp.maxHours) return emp.maxHours * 0.9;
-    return emp.homeLocation === 'lodz' ? lodzTarget : warsawTarget;
+    if (emp.isManager && emp.minHours && emp.maxHours) {
+      return (emp.minHours + emp.maxHours) / 2;
+    }
+    if (emp.minHours && emp.minHours > 160) {
+      return Math.min(emp.maxHours ?? 200, emp.minHours + 4);
+    }
+    if (emp.allowedWeekdays) {
+      return 110;
+    }
+    const poolT = emp.homeLocation === 'lodz' ? lodzTarget : warsawTarget;
+    return Math.min(emp.maxHours ?? 200, Math.max(emp.minHours ?? 145, poolT));
   };
 
   const canAssign = (emp: Employee, slot: SlotNeed): boolean => {
@@ -311,40 +321,46 @@ export function generateMonthSchedule(input: SolverInput): SolverOutput {
     const after = cur + slot.hours;
     let score = 0;
 
-    // 1. Strongly prioritize employees who still need minimum hours (Iwona >= 185h, Anastasia >= 185h, Valeriia >= 70h)
+    // 1. Strongly prioritize employees who still need minimum hours
+    //    (Iwona/Anastasia >= 185h get extra urgency because 185h requires ~23+ shifts)
     if (emp.minHours !== undefined && cur < emp.minHours) {
       const deficit = emp.minHours - cur;
       const urgency = deficit / Math.max(1, remainingDaysForEmp * 8);
-      score -= 800 + urgency * 600 + deficit * 2;
+      const highTargetBoost = emp.minHours >= 180 ? 350 : 0;
+      score -= 800 + highTargetBoost + urgency * 650 + deficit * 3;
       // Prefer longer shifts (9h middle / 8h first) when employee has big deficit
-      score -= slot.hours * 15;
+      score -= slot.hours * (emp.minHours >= 180 ? 22 : 12);
     } else if (emp.minHours !== undefined && cur >= emp.minHours) {
-      // Already met min hours — mild penalty so we don't needlessly overload them over others
-      score += 40 + (after - emp.minHours) * 4;
+      // Already met min hours — mild penalty so others still below minHours get priority
+      score += 140 + (after - emp.minHours) * 5;
     }
 
-    // 2. For capped managers (Valeriia: 70-90h) once above minHours, keep her near 80h sweet spot
-    if (emp.maxHours !== undefined && emp.minHours !== undefined && cur >= emp.minHours) {
+    // 2. For capped managers (Valeriia: 70-90h) once above minHours, keep near 80h sweet spot
+    if (emp.isManager && emp.maxHours !== undefined && emp.minHours !== undefined && cur >= emp.minHours) {
       const mid = (emp.minHours + emp.maxHours) / 2;
       if (after > mid) {
-        score += 120 + (after - mid) * 20;
+        score += 180 + (after - mid) * 25;
       } else {
-        score += 30;
+        score += 40;
       }
     }
 
-    // 3. Fair balance around target hours
+    // 3. Soft brake when approaching hard maxHours (200h)
+    if (emp.maxHours !== undefined && after > emp.maxHours - 10) {
+      score += 100 + (after - (emp.maxHours - 10)) * 20;
+    }
+
+    // 4. Fair balance around target hours
     const target = getEmployeeTarget(emp);
     const ratio = after / Math.max(40, target);
     score += ratio * 220;
 
-    // 4. Prefer home location (avoid unnecessary magenta cross-location moves in Warsaw)
+    // 5. Prefer home location (avoid unnecessary magenta cross-location moves in Warsaw)
     if (emp.homeLocation !== slot.location) {
-      // Valeriia is a manager across all 3 locations, smaller cross-location cost
       score += emp.isManager ? 18 : 65;
     }
 
-    // 5. Mild preference against very long consecutive streaks (>5 days in a row)
+    // 6. Mild preference against very long consecutive streaks (>5 days in a row)
     const streak = getConsecutiveStreakIfAssigned(
       emp.id,
       slot.date,
@@ -356,7 +372,7 @@ export function generateMonthSchedule(input: SolverInput): SolverOutput {
       score += (streak - 5) * 45;
     }
 
-    // 6. Tiny deterministic tie-breaker jitter
+    // 7. Tiny deterministic tie-breaker jitter
     score += rng() * 3;
     return score;
   };
