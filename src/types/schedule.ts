@@ -1,4 +1,4 @@
-export type LocationId = 'arkadia' | 'mokotow' | 'lodz';
+export type LocationId = 'arkadia' | 'mokotow' | 'lodz' | 'manufaktura';
 export type CityId = 'warsaw' | 'lodz';
 export type ShiftType = 'first' | 'second' | 'middle' | 'custom';
 
@@ -28,7 +28,7 @@ export interface Employee {
   allowedWeekdays?: number[]; // JS getDay(): 0=Sun, 1=Mon, ..., 6=Sat
   sheetColumns?: {
     warsaw?: { section: 'arkadia' | 'mokotow'; colIndex: number };
-    lodz?: { colIndex: number };
+    lodz?: { section: 'lodz' | 'manufaktura'; colIndex: number };
   };
 }
 

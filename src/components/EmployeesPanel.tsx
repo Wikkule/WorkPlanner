@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { UserPlus, CheckCircle2, AlertCircle } from 'lucide-react';
 import type { Employee, EmployeeHourSummary, LocationId } from '../types/schedule';
-import { formatHours, LOCATION_META, normalizeEmployeeId } from '../lib/rules';
+import { ALL_LOCATIONS, formatHours, LOCATION_META, normalizeEmployeeId } from '../lib/rules';
 import { WEEKDAY_SHORT_PL } from '../lib/polishCalendar';
 
 interface EmployeesPanelProps {
@@ -29,7 +29,9 @@ export const EmployeesPanel: React.FC<EmployeesPanelProps> = ({
     const id = normalizeEmployeeId(trimmed);
     if (employees.some((emp) => emp.id === id)) return;
     const allowed: LocationId[] =
-      newHome === 'lodz' ? ['lodz'] : ['arkadia', 'mokotow'];
+      newHome === 'lodz' || newHome === 'manufaktura'
+        ? ['lodz', 'manufaktura']
+        : ['arkadia', 'mokotow'];
     onAddEmployee({
       id,
       name: trimmed,
@@ -86,6 +88,7 @@ export const EmployeesPanel: React.FC<EmployeesPanelProps> = ({
               <option value="arkadia">Arkadia</option>
               <option value="mokotow">Mokotów</option>
               <option value="lodz">Port Łódź</option>
+              <option value="manufaktura">Łódź Manufaktura</option>
             </select>
             <button
               type="submit"
@@ -164,11 +167,12 @@ export const EmployeesPanel: React.FC<EmployeesPanelProps> = ({
                         <option value="arkadia">Arkadia</option>
                         <option value="mokotow">Mokotów</option>
                         <option value="lodz">Port Łódź</option>
+                        <option value="manufaktura">Łódź Manufaktura</option>
                       </select>
                     </td>
                     <td className="px-4 py-2.5">
                       <div className="flex gap-1">
-                        {(['arkadia', 'mokotow', 'lodz'] as LocationId[]).map((loc) => {
+                        {ALL_LOCATIONS.map((loc) => {
                           const on = emp.allowedLocations.includes(loc);
                           return (
                             <button

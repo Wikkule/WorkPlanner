@@ -17,6 +17,7 @@ import {
   Shuffle,
   ExternalLink,
   X,
+  UploadCloud,
 } from 'lucide-react';
 import type {
   AvailabilityMark,
@@ -29,7 +30,7 @@ import type {
   ShiftEntry,
   SolverReport,
 } from './types/schedule';
-import { formatHours, getDayDemand } from './lib/rules';
+import { ALL_LOCATIONS, formatHours, getDayDemand } from './lib/rules';
 import { getDaysInMonth, MONTH_NAMES_EN } from './lib/polishCalendar';
 import {
   fetchGoogleSheetXlsx,
@@ -43,6 +44,11 @@ import {
   buildScheduleXlsx,
   copyScheduleToGoogleSheets,
 } from './lib/xlsxExporter';
+import {
+  buildPopulateTaskForCity,
+  populateToGoogleDocs,
+  type PopulateSheetResult,
+} from './lib/docsSync';
 import { ScheduleGrid } from './components/ScheduleGrid';
 import { CoverageView } from './components/CoverageView';
 import { EmployeesPanel } from './components/EmployeesPanel';
@@ -53,6 +59,7 @@ type TabId = 'grid' | 'coverage' | 'employees' | 'settings';
 
 const STORAGE_SOURCES_KEY = 'workplanner_sources_v1';
 const STORAGE_EMP_OVERRIDES_KEY = 'workplanner_emp_overrides_v1';
+const STORAGE_ACTIVE_LOCATIONS_KEY = 'workplanner_active_locations_v1';
 
 function shiftMonth(yearMonth: string, delta: number): string {
   const [y, m] = yearMonth.split('-').map(Number);
@@ -70,12 +77,30 @@ function loadSavedSources(): SheetSources {
     const raw = localStorage.getItem(STORAGE_SOURCES_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<SheetSources>;
-      return { warsawUrl: parsed.warsawUrl, lodzUrl: parsed.lodzUrl };
+      return {
+        warsawUrl: parsed.warsawUrl,
+        lodzUrl: parsed.lodzUrl,
+        appsScriptUrl: parsed.appsScriptUrl,
+      };
     }
   } catch {
     // ignore
   }
   return {};
+}
+
+function loadActiveLocations(): LocationId[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_ACTIVE_LOCATIONS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as LocationId[];
+      const valid = parsed.filter((l) => ALL_LOCATIONS.includes(l));
+      if (valid.length > 0) return valid;
+    }
+  } catch {
+    // ignore
+  }
+  return [...ALL_LOCATIONS];
 }
 
 function loadEmployeeOverrides(): Record<string, Partial<Employee>> {
@@ -90,6 +115,7 @@ function loadEmployeeOverrides(): Record<string, Partial<Employee>> {
 
 export default function App() {
   const [sources, setSources] = useState<SheetSources>(loadSavedSources);
+  const [activeLocations, setActiveLocations] = useState<LocationId[]>(loadActiveLocations);
   const [activeTab, setActiveTab] = useState<TabId>('grid');
   const [locationFilter, setLocationFilter] = useState<'all' | LocationId>('all');
 
@@ -126,6 +152,11 @@ export default function App() {
     startCell: string;
     endCell: string;
     sheetUrl?: string;
+  } | null>(null);
+  const [isPopulating, setIsPopulating] = useState(false);
+  const [populateResult, setPopulateResult] = useState<{
+    results: PopulateSheetResult[];
+    error?: string;
   } | null>(null);
 
   const applyMergedDataset = useCallback(
@@ -254,7 +285,7 @@ export default function App() {
   const coverageStats = useMemo(() => {
     let required = 0;
     let filled = 0;
-    const locs: LocationId[] = ['arkadia', 'mokotow', 'lodz'];
+    const locs: LocationId[] = activeLocations.length > 0 ? activeLocations : ALL_LOCATIONS;
     for (const day of days) {
       if (!day.isOpen) continue;
       for (const loc of locs) {
@@ -268,7 +299,7 @@ export default function App() {
       }
     }
     return { required, filled };
-  }, [days, monthShifts]);
+  }, [days, monthShifts, activeLocations]);
 
   const handleAutoGenerate = (newSeed?: number) => {
     const useSeed = newSeed ?? seed;
@@ -278,6 +309,7 @@ export default function App() {
       employees,
       existingShifts: monthShifts,
       availabilityMarks: monthMarks,
+      activeLocations,
       seed: useSeed,
     });
 
@@ -372,6 +404,15 @@ export default function App() {
     void syncFromGoogleSheets(next);
   };
 
+  const handleUpdateActiveLocations = (next: LocationId[]) => {
+    setActiveLocations(next);
+    try {
+      localStorage.setItem(STORAGE_ACTIVE_LOCATIONS_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  };
+
   const handleUploadXlsx = async (file: File, kind: 'warsaw' | 'lodz') => {
     try {
       setSyncError(null);
@@ -429,6 +470,60 @@ export default function App() {
     });
     setTimeout(() => setCopiedCity(null), 2000);
     setExportOpen(false);
+  };
+
+  const handlePopulateToDocs = async () => {
+    if (!sources.appsScriptUrl) {
+      setPopulateResult({
+        results: [],
+        error: 'Missing Google Apps Script Web App URL. Configure it once in the Settings tab.',
+      });
+      setExportOpen(false);
+      return;
+    }
+
+    setIsPopulating(true);
+    setPopulateResult(null);
+    try {
+      const tasks = (['warsaw', 'lodz'] as CityId[]).flatMap((city) => {
+        const sheetUrl = city === 'warsaw' ? sources.warsawUrl : sources.lodzUrl;
+        if (!sheetUrl) return [];
+        const wb = city === 'warsaw' ? warsawWbRef.current : lodzWbRef.current;
+        return [
+          buildPopulateTaskForCity({
+            city,
+            sheetUrl,
+            days,
+            employees,
+            shifts: monthShifts,
+            availabilityMarks: monthMarks,
+            layout: wb?.layout ?? null,
+          }),
+        ];
+      });
+
+      if (tasks.length === 0) {
+        setPopulateResult({
+          results: [],
+          error: 'No Google Sheet editing links configured in Settings.',
+        });
+        return;
+      }
+
+      const response = await populateToGoogleDocs({
+        appsScriptUrl: sources.appsScriptUrl,
+        tasks,
+      });
+      setPopulateResult({ results: response.results ?? [] });
+    } catch (err) {
+      setPopulateResult({
+        results: [],
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setIsPopulating(false);
+      setExportOpen(false);
+    }
   };
 
   const keyTargets = useMemo(() => {
@@ -588,6 +683,21 @@ export default function App() {
                         <Copy className="w-3.5 h-3.5 text-slate-400" />
                       )}
                     </button>
+                    <div className="my-1 border-t border-slate-100" />
+                    <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      1-Click Write-Back
+                    </div>
+                    <button
+                      onClick={() => void handlePopulateToDocs()}
+                      disabled={isPopulating}
+                      className="w-full text-left px-3 py-2 hover:bg-slate-50 flex items-center justify-between disabled:opacity-50"
+                      title="Fills only currently empty shift cells in your linked Google Sheets — never overwrites existing entries"
+                    >
+                      <span>{isPopulating ? 'Populating…' : 'Populate to Docs'}</span>
+                      <UploadCloud
+                        className={`w-3.5 h-3.5 text-slate-400 ${isPopulating ? 'animate-pulse' : ''}`}
+                      />
+                    </button>
                   </div>
                 </>
               )}
@@ -669,6 +779,53 @@ export default function App() {
             <button
               onClick={() => setPasteInfo(null)}
               className="p-1 rounded hover:bg-emerald-100 text-emerald-600"
+              aria-label="Dismiss"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Populate to Docs Result */}
+        {populateResult && (
+          <div
+            className={`p-3.5 rounded-xl border text-xs flex items-start gap-2.5 ${
+              populateResult.error
+                ? 'bg-rose-50 border-rose-200 text-rose-800'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+            }`}
+          >
+            {populateResult.error ? (
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+            ) : (
+              <Check className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+            )}
+            <div className="flex-1">
+              <div className="font-semibold">
+                {populateResult.error ? 'Could not populate Google Sheets' : 'Populated Google Sheets'}
+              </div>
+              {populateResult.error && (
+                <div className="mt-0.5 opacity-90">{populateResult.error}</div>
+              )}
+              {!populateResult.error &&
+                populateResult.results.map((r) => (
+                  <div key={r.city} className="mt-0.5 opacity-90">
+                    <strong>{r.city === 'warsaw' ? 'Warsaw' : 'Port Łódź'}</strong> ({r.sheetName}):{' '}
+                    {r.writtenShifts} shift{r.writtenShifts === 1 ? '' : 's'} written,{' '}
+                    {r.coloredMarkers} marker{r.coloredMarkers === 1 ? '' : 's'} colored,{' '}
+                    {r.headersAdded} header{r.headersAdded === 1 ? '' : 's'} added
+                    {r.skippedExisting > 0 && (
+                      <> — {r.skippedExisting} cell{r.skippedExisting === 1 ? '' : 's'} already had data and were left untouched</>
+                    )}
+                    .
+                  </div>
+                ))}
+            </div>
+            <button
+              onClick={() => setPopulateResult(null)}
+              className={`p-1 rounded ${
+                populateResult.error ? 'hover:bg-rose-100 text-rose-600' : 'hover:bg-emerald-100 text-emerald-600'
+              }`}
               aria-label="Dismiss"
             >
               <X className="w-3.5 h-3.5" />
@@ -775,10 +932,11 @@ export default function App() {
             <div className="inline-flex bg-white p-1 rounded-xl border border-slate-200 text-xs">
               {(
                 [
-                  { id: 'all', label: 'All 3 Locations' },
+                  { id: 'all', label: 'All 4 Locations' },
                   { id: 'arkadia', label: 'Arkadia' },
                   { id: 'mokotow', label: 'Mokotów' },
                   { id: 'lodz', label: 'Port Łódź' },
+                  { id: 'manufaktura', label: 'Łódź Manufaktura' },
                 ] as const
               ).map((f) => (
                 <button
@@ -814,7 +972,12 @@ export default function App() {
         )}
 
         {activeTab === 'coverage' && (
-          <CoverageView days={days} employees={employees} shifts={monthShifts} />
+          <CoverageView
+            days={days}
+            employees={employees}
+            shifts={monthShifts}
+            activeLocations={activeLocations}
+          />
         )}
 
         {activeTab === 'employees' && (
@@ -830,6 +993,8 @@ export default function App() {
           <SettingsPanel
             sources={sources}
             onUpdateSources={handleUpdateSources}
+            activeLocations={activeLocations}
+            onUpdateActiveLocations={handleUpdateActiveLocations}
             onSyncNow={() => void syncFromGoogleSheets()}
             onUploadXlsx={(f, k) => void handleUploadXlsx(f, k)}
             onResetAll={() => {

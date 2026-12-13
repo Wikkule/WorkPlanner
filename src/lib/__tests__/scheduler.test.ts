@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { getDaysInMonth, getPolishHolidays, getTradingSundays } from '../polishCalendar';
-import { applyDefaultRulesToEmployee, getDayDemand } from '../rules';
+import { applyDefaultRulesToEmployee, getDayDemand, SHIFT_TEMPLATES } from '../rules';
 import { generateMonthSchedule } from '../scheduler';
 import { buildScheduleXlsx } from '../xlsxExporter';
 import { parseScheduleXlsx } from '../xlsxParser';
@@ -49,15 +49,24 @@ describe('Staffing demand rules', () => {
     expect(getDayDemand('mokotow', 6)).toEqual({ first: 2, second: 2, middle: 0 });
   });
 
-  it('matches Port Łódź weekday rules', () => {
-    // Mon-Thu & Sun -> 1/1/1
-    expect(getDayDemand('lodz', 1)).toEqual({ first: 1, second: 1, middle: 1 });
-    expect(getDayDemand('lodz', 3)).toEqual({ first: 1, second: 1, middle: 1 });
-    expect(getDayDemand('lodz', 4)).toEqual({ first: 1, second: 1, middle: 1 });
-    expect(getDayDemand('lodz', 0)).toEqual({ first: 1, second: 1, middle: 1 });
-    // Fri, Sat -> 2/2/0
-    expect(getDayDemand('lodz', 5)).toEqual({ first: 2, second: 2, middle: 0 });
-    expect(getDayDemand('lodz', 6)).toEqual({ first: 2, second: 2, middle: 0 });
+  it('matches Port Łódź & Łódź Manufaktura weekday rules', () => {
+    // Mon-Fri & Sun -> 1/1/1 (3 shifts/day)
+    for (const loc of ['lodz', 'manufaktura'] as const) {
+      expect(getDayDemand(loc, 1)).toEqual({ first: 1, second: 1, middle: 1 });
+      expect(getDayDemand(loc, 3)).toEqual({ first: 1, second: 1, middle: 1 });
+      expect(getDayDemand(loc, 4)).toEqual({ first: 1, second: 1, middle: 1 });
+      expect(getDayDemand(loc, 5)).toEqual({ first: 1, second: 1, middle: 1 });
+      expect(getDayDemand(loc, 0)).toEqual({ first: 1, second: 1, middle: 1 });
+      // Sat -> 2/2/0 (4 shifts)
+      expect(getDayDemand(loc, 6)).toEqual({ first: 2, second: 2, middle: 0 });
+    }
+  });
+
+  it('Łódź Manufaktura shift times match spec (08:00-15:00 & 14:45-22:30)', () => {
+    expect(SHIFT_TEMPLATES.manufaktura.first.start).toBe('08:00');
+    expect(SHIFT_TEMPLATES.manufaktura.first.end).toBe('15:00');
+    expect(SHIFT_TEMPLATES.manufaktura.second.start).toBe('14:45');
+    expect(SHIFT_TEMPLATES.manufaktura.second.end).toBe('22:30');
   });
 });
 
@@ -136,8 +145,8 @@ describe('Auto-scheduler constraints & XLSX roundtrip', () => {
     applyDefaultRulesToEmployee({
       id: 'sofiia pshykova',
       name: 'Sofiia Pshykova',
-      homeLocation: 'lodz',
-      allowedLocations: ['lodz', 'arkadia', 'mokotow'],
+      homeLocation: 'manufaktura',
+      allowedLocations: ['lodz', 'manufaktura'],
       active: true,
     }),
     applyDefaultRulesToEmployee({
@@ -166,6 +175,27 @@ describe('Auto-scheduler constraints & XLSX roundtrip', () => {
       name: 'Paulina',
       homeLocation: 'lodz',
       allowedLocations: ['lodz'],
+      active: true,
+    }),
+    applyDefaultRulesToEmployee({
+      id: 'kinga',
+      name: 'Kinga',
+      homeLocation: 'manufaktura',
+      allowedLocations: ['manufaktura'],
+      active: true,
+    }),
+    applyDefaultRulesToEmployee({
+      id: 'julia',
+      name: 'Julia',
+      homeLocation: 'manufaktura',
+      allowedLocations: ['manufaktura'],
+      active: true,
+    }),
+    applyDefaultRulesToEmployee({
+      id: 'weronika',
+      name: 'Weronika',
+      homeLocation: 'manufaktura',
+      allowedLocations: ['manufaktura'],
       active: true,
     }),
   ];

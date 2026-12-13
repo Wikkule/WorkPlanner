@@ -9,7 +9,14 @@ import type {
   ShiftEntry,
   ShiftType,
 } from '../types/schedule';
-import { calcShiftHours, classifyShift, LOCATION_META, SHIFT_TEMPLATES } from '../lib/rules';
+import {
+  ALL_LOCATIONS,
+  calcShiftHours,
+  classifyShift,
+  isSheetCrossLocation,
+  LOCATION_META,
+  SHIFT_TEMPLATES,
+} from '../lib/rules';
 
 interface CellEditorModalProps {
   employee: Employee;
@@ -37,9 +44,13 @@ export const CellEditorModal: React.FC<CellEditorModalProps> = ({
   const defaultLoc: LocationId =
     shift?.location ??
     (viewCity === 'lodz'
-      ? 'lodz'
-      : employee.homeLocation === 'lodz'
-        ? 'arkadia'
+      ? employee.homeLocation === 'manufaktura'
+        ? 'manufaktura'
+        : 'lodz'
+      : employee.homeLocation === 'lodz' || employee.homeLocation === 'manufaktura'
+        ? employee.allowedLocations.includes('mokotow') && !employee.allowedLocations.includes('arkadia')
+          ? 'mokotow'
+          : 'arkadia'
         : employee.homeLocation);
 
   const [location, setLocation] = useState<LocationId>(defaultLoc);
@@ -62,9 +73,7 @@ export const CellEditorModal: React.FC<CellEditorModalProps> = ({
     e.preventDefault();
     const hours = calcShiftHours(start, end);
     if (hours <= 0) return;
-    const isCrossLocation =
-      (employee.homeLocation === 'arkadia' && location === 'mokotow') ||
-      (employee.homeLocation === 'mokotow' && location === 'arkadia');
+    const isCrossLocation = isSheetCrossLocation(employee, location);
     onSaveShift({
       employeeId: employee.id,
       date: day.date,
@@ -73,9 +82,13 @@ export const CellEditorModal: React.FC<CellEditorModalProps> = ({
       start,
       end,
       hours,
-      origin: shift?.origin === 'sheet' && shift.start === start && shift.end === end && shift.location === location
-        ? 'sheet'
-        : 'manual',
+      origin:
+        shift?.origin === 'sheet' &&
+        shift.start === start &&
+        shift.end === end &&
+        shift.location === location
+          ? 'sheet'
+          : 'manual',
       locked,
       isCrossLocation,
     });
@@ -83,9 +96,7 @@ export const CellEditorModal: React.FC<CellEditorModalProps> = ({
   };
 
   const hoursPreview = calcShiftHours(start, end);
-  const isCrossPreview =
-    (employee.homeLocation === 'arkadia' && location === 'mokotow') ||
-    (employee.homeLocation === 'mokotow' && location === 'arkadia');
+  const isCrossPreview = isSheetCrossLocation(employee, location);
 
   return (
     <div
@@ -124,7 +135,8 @@ export const CellEditorModal: React.FC<CellEditorModalProps> = ({
               type="button"
               onClick={() => {
                 const isDualCity =
-                  employee.allowedLocations.includes('lodz') &&
+                  (employee.allowedLocations.includes('lodz') ||
+                    employee.allowedLocations.includes('manufaktura')) &&
                   (employee.allowedLocations.includes('arkadia') ||
                     employee.allowedLocations.includes('mokotow'));
                 onSetDayOff(employee.id, day.date, isDualCity ? viewCity : 'all', !isDayOff);
@@ -148,8 +160,8 @@ export const CellEditorModal: React.FC<CellEditorModalProps> = ({
             <label className="block text-xs font-medium text-slate-600 mb-1.5">
               Workplace Location
             </label>
-            <div className="grid grid-cols-3 gap-2">
-              {(['arkadia', 'mokotow', 'lodz'] as LocationId[]).map((loc) => {
+            <div className="grid grid-cols-2 gap-2">
+              {ALL_LOCATIONS.map((loc) => {
                 const active = location === loc;
                 const allowed = employee.allowedLocations.includes(loc);
                 return (
@@ -180,8 +192,7 @@ export const CellEditorModal: React.FC<CellEditorModalProps> = ({
             {isCrossPreview && (
               <p className="mt-1.5 text-xs text-fuchsia-700 flex items-center gap-1">
                 <ArrowRightLeft className="w-3.5 h-3.5" />
-                Cross-location shift (shown in magenta — home is{' '}
-                {LOCATION_META[employee.homeLocation].name})
+                Cross-location shift (shown in magenta in Google Sheets)
               </p>
             )}
           </div>

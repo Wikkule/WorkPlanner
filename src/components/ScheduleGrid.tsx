@@ -52,17 +52,30 @@ export const ScheduleGrid: React.FC<ScheduleGridProps> = ({
     return map;
   }, [availabilityMarks]);
 
-  // Organize columns by section just like the Google Sheets
+  // Organize columns by section across all 4 locations (Arkadia, Mokotów, Port Łódź, Manufaktura)
   const sections = useMemo(() => {
     const arkadiaEmps = employees.filter(
-      (e) => e.homeLocation === 'arkadia' || e.sheetColumns?.warsaw?.section === 'arkadia'
+      (e) =>
+        e.sheetColumns?.warsaw?.section === 'arkadia' ||
+        (!e.sheetColumns?.warsaw && e.homeLocation === 'arkadia')
     );
     const mokotowEmps = employees.filter(
       (e) =>
-        e.homeLocation === 'mokotow' && e.sheetColumns?.warsaw?.section !== 'arkadia'
+        e.sheetColumns?.warsaw?.section === 'mokotow' ||
+        (!e.sheetColumns?.warsaw && e.homeLocation === 'mokotow')
+    );
+    const manufakturaEmps = employees.filter(
+      (e) =>
+        e.homeLocation === 'manufaktura' ||
+        e.sheetColumns?.lodz?.section === 'manufaktura'
     );
     const lodzEmps = employees.filter(
-      (e) => e.allowedLocations.includes('lodz') || e.homeLocation === 'lodz'
+      (e) =>
+        e.homeLocation !== 'manufaktura' &&
+        e.sheetColumns?.lodz?.section !== 'manufaktura' &&
+        (e.sheetColumns?.lodz !== undefined ||
+          e.allowedLocations.includes('lodz') ||
+          e.homeLocation === 'lodz')
     );
 
     const all: Array<{
@@ -93,6 +106,13 @@ export const ScheduleGrid: React.FC<ScheduleGridProps> = ({
         headerBg: 'bg-sky-100 text-sky-900 border-sky-200',
         employees: lodzEmps,
       },
+      {
+        id: 'manufaktura',
+        title: 'ŁÓDŹ MANUFAKTURA',
+        city: 'lodz',
+        headerBg: 'bg-teal-100 text-teal-900 border-teal-200',
+        employees: manufakturaEmps,
+      },
     ];
 
     if (locationFilter === 'all') return all.filter((s) => s.employees.length > 0);
@@ -114,7 +134,7 @@ export const ScheduleGrid: React.FC<ScheduleGridProps> = ({
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span className="w-3.5 h-3.5 rounded bg-[#ff00ff]/25 border border-[#d900d9]" />
-          Magenta (Other Warsaw point)
+          Magenta (Other point in city)
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span className="w-3.5 h-3.5 rounded bg-cyan-200 border border-cyan-500" />
@@ -269,8 +289,10 @@ export const ScheduleGrid: React.FC<ScheduleGridProps> = ({
                         shift &&
                         ((sec.city === 'warsaw' &&
                           (shift.location === 'arkadia' || shift.location === 'mokotow')) ||
-                          (sec.city === 'lodz' && shift.location === 'lodz'));
+                          (sec.city === 'lodz' &&
+                            (shift.location === 'lodz' || shift.location === 'manufaktura')));
                       const shiftInOtherCity = shift && !shiftInThisCity;
+                      const isCrossInSection = Boolean(shiftInThisCity && shift.location !== sec.id);
 
                       const isDayOff = marks.some(
                         (m) => m.kind === 'day_off' && (m.city === 'all' || m.city === sec.city)
@@ -288,7 +310,7 @@ export const ScheduleGrid: React.FC<ScheduleGridProps> = ({
                       if (!day.isOpen && !shiftInThisCity) {
                         cellClass = 'bg-[#ffffcc]/70';
                       } else if (shiftInThisCity) {
-                        if (shift.isCrossLocation) {
+                        if (isCrossInSection) {
                           cellClass =
                             shift.origin === 'generated'
                               ? 'bg-fuchsia-200/80 ring-1 ring-inset ring-fuchsia-500 border-dashed'
@@ -330,7 +352,7 @@ export const ScheduleGrid: React.FC<ScheduleGridProps> = ({
                                 <span className="text-[10px] text-slate-600">
                                   {formatHours(shift.hours)}
                                 </span>
-                                {shift.isCrossLocation && (
+                                {isCrossInSection && (
                                   <span className="text-[9px] font-bold px-1 rounded bg-fuchsia-600 text-white">
                                     →{LOCATION_META[shift.location].shortName}
                                   </span>

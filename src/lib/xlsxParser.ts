@@ -18,9 +18,10 @@ export interface SheetLayoutMeta {
   targetSheetPath: string;
   targetSheetName: string;
   maxCol: number;
-  dateCols: number[]; // e.g. [1, 58] in Warsaw, [1] in Łódź
+  dateCols: number[]; // e.g. [1, 54] in Warsaw, [1, 58] in Łódź
+  sectionHeaders: Array<{ col: number; title: string; location: LocationId }>;
   employeeCols: Array<{ col: number; employeeId: string; homeSection: LocationId }>;
-  blankBlockCols: number[]; // start col of unused 4-col employee blocks (e.g. AT=46, BB=54)
+  blankBlockCols: number[]; // start col of unused 4-col employee blocks
   dateToRow: Record<string, number>; // YYYY-MM-DD -> 1-based Excel row index
 }
 
@@ -130,6 +131,7 @@ interface RawCell {
   val: string | null;
   fillRgb: string | null; // e.g. 'FFFFCCCC', 'FFFFFFFF', 'FFFF00FF', 'FF00FFFF', or null (no fill = visually white)
   patternType: string;
+  hasFormula?: boolean;
 }
 
 function normalizeRgb(rgb: string | null): string | null {
@@ -302,6 +304,7 @@ export function parseScheduleXlsx(
 
       let val: string | null = null;
       const vEl = Array.from(cEl.children).find((ch) => ch.localName === 'v');
+      const fEl = Array.from(cEl.children).find((ch) => ch.localName === 'f');
       if (vEl && vEl.textContent != null) {
         if (t === 's') {
           val = sharedStrings[parseInt(vEl.textContent, 10)] ?? null;
@@ -318,6 +321,7 @@ export function parseScheduleXlsx(
         val,
         fillRgb: fill.rgb,
         patternType: fill.patternType,
+        hasFormula: Boolean(fEl),
       });
     }
     rows.set(rIdx, rowMap);
@@ -327,13 +331,28 @@ export function parseScheduleXlsx(
   const row1 = rows.get(1) ?? new Map<number, RawCell>();
   const row2 = rows.get(2) ?? new Map<number, RawCell>();
 
-  // Detect column boundary for MOKOTÓW in Warsaw sheet
+  // Detect column boundaries & section headers in Warsaw (ARKADIA / MOKOTÓW) & Łódź (Port Łódź / Manufaktura)
   let mokotowStartCol = 9999;
-  if (sourceKind === 'warsaw') {
-    for (const [col, cell] of row1.entries()) {
-      const label = (cell.val ?? '').trim().toUpperCase();
+  let manufakturaStartCol = 9999;
+  const sectionHeaders: Array<{ col: number; title: string; location: LocationId }> = [];
+
+  for (const [col, cell] of Array.from(row1.entries()).sort((a, b) => a[0] - b[0])) {
+    const rawTitle = (cell.val ?? '').trim();
+    if (!rawTitle) continue;
+    const label = rawTitle.toUpperCase();
+    if (sourceKind === 'warsaw') {
       if (label.includes('MOKOT')) {
         mokotowStartCol = col;
+        sectionHeaders.push({ col, title: rawTitle, location: 'mokotow' });
+      } else if (label.includes('ARKAD')) {
+        sectionHeaders.push({ col, title: rawTitle, location: 'arkadia' });
+      }
+    } else {
+      if (label.includes('MANUF')) {
+        manufakturaStartCol = col;
+        sectionHeaders.push({ col, title: rawTitle, location: 'manufaktura' });
+      } else if (label.includes('PORT') || label.includes('ŁÓD') || label.includes('LODZ')) {
+        sectionHeaders.push({ col, title: rawTitle, location: 'lodz' });
       }
     }
   }
@@ -356,13 +375,13 @@ export function parseScheduleXlsx(
       continue;
     }
 
-    let homeLocation: LocationId;
+    let sectionLoc: LocationId;
     let allowedLocations: LocationId[];
     if (sourceKind === 'lodz') {
-      homeLocation = 'lodz';
-      allowedLocations = ['lodz'];
+      sectionLoc = col >= manufakturaStartCol ? 'manufaktura' : 'lodz';
+      allowedLocations = ['lodz', 'manufaktura'];
     } else {
-      homeLocation = col >= mokotowStartCol ? 'mokotow' : 'arkadia';
+      sectionLoc = col >= mokotowStartCol ? 'mokotow' : 'arkadia';
       allowedLocations = ['arkadia', 'mokotow'];
     }
 
@@ -370,23 +389,35 @@ export function parseScheduleXlsx(
     const emp = applyDefaultRulesToEmployee({
       id,
       name: rawName,
-      homeLocation,
+      homeLocation: sectionLoc,
       allowedLocations,
       active: true,
       sheetColumns:
         sourceKind === 'warsaw'
-          ? { warsaw: { section: homeLocation as 'arkadia' | 'mokotow', colIndex: col } }
-          : { lodz: { colIndex: col } },
+          ? { warsaw: { section: sectionLoc as 'arkadia' | 'mokotow', colIndex: col } }
+          : { lodz: { section: sectionLoc as 'lodz' | 'manufaktura', colIndex: col } },
     });
 
-    empCols.push({ employee: emp, col, homeSection: homeLocation });
+    empCols.push({ employee: emp, col, homeSection: sectionLoc });
   }
 
-  // Detect maxCol and any unused 4-column employee blocks between dateCols (e.g. AU-AX, BC-BF in Warsaw)
+  // Detect maxCol and any unused 4-column employee blocks (e.g. blank Mokotów or blank Manufaktura slots)
   const allKnownCols = [
     ...dateCols,
     ...empCols.map((m) => m.col + 3),
+    ...sectionHeaders.map((sh) => sh.col + 3),
   ];
+  if (dateCols.length < 2) {
+    // When there is no trailing Dzień column, also inspect the first date row for 4-col formula blocks (e.g. AB3=AA3-Z3)
+    const sampleRow = rows.get(3);
+    if (sampleRow) {
+      for (const [col, cell] of sampleRow.entries()) {
+        if (cell.hasFormula) {
+          allKnownCols.push(col + 1); // formula is col+2 of 4-col block [start, end, hrs, sep], so block ends at formulaCol + 1
+        }
+      }
+    }
+  }
   const maxCol = allKnownCols.length > 0 ? Math.max(...allKnownCols) : 1;
   const dateColSet = new Set(dateCols);
   const empColSet = new Set(empCols.map((m) => m.col));
@@ -445,10 +476,14 @@ export function parseScheduleXlsx(
 
       if (startTime && endTime) {
         shiftCountOnRow++;
-        const crossLoc = sourceKind === 'warsaw' && (isMagenta(startCell) || isMagenta(endCell));
+        const crossLoc = isMagenta(startCell) || isMagenta(endCell);
         let actualLocation: LocationId = meta.homeSection;
         if (crossLoc) {
-          actualLocation = meta.homeSection === 'arkadia' ? 'mokotow' : 'arkadia';
+          if (sourceKind === 'warsaw') {
+            actualLocation = meta.homeSection === 'arkadia' ? 'mokotow' : 'arkadia';
+          } else {
+            actualLocation = meta.homeSection === 'lodz' ? 'manufaktura' : 'lodz';
+          }
         }
         const hours = calcShiftHours(startTime, endTime);
         if (hours > 0) {
@@ -518,6 +553,7 @@ export function parseScheduleXlsx(
       targetSheetName,
       maxCol,
       dateCols,
+      sectionHeaders,
       employeeCols: empCols.map((m) => ({
         col: m.col,
         employeeId: m.employee.id,
@@ -530,7 +566,7 @@ export function parseScheduleXlsx(
 }
 
 /**
- * Merges Warsaw and Port Łódź parsed workbooks into a single unified dataset.
+ * Merges Warsaw and Łódź (Port Łódź + Manufaktura) parsed workbooks into a single unified dataset.
  */
 export function mergeWorkbooks(
   warsaw: ParsedWorkbookData | null,
@@ -586,10 +622,13 @@ export function mergeWorkbooks(
     if (!src) continue;
     for (const mark of src.availabilityMarks) {
       const emp = empMap.get(mark.employeeId);
-      const isDualCity =
+      const hasLodz =
         emp &&
-        emp.allowedLocations.includes('lodz') &&
+        (emp.allowedLocations.includes('lodz') || emp.allowedLocations.includes('manufaktura'));
+      const hasWarsaw =
+        emp &&
         (emp.allowedLocations.includes('arkadia') || emp.allowedLocations.includes('mokotow'));
+      const isDualCity = Boolean(hasLodz && hasWarsaw);
       availabilityMarks.push({
         ...mark,
         city: isDualCity ? mark.city : 'all',

@@ -10,7 +10,13 @@ import type {
   SolverReport,
   UnfilledSlot,
 } from '../types/schedule';
-import { getDayDemand, LOCATION_META, SHIFT_TEMPLATES } from './rules';
+import {
+  ALL_LOCATIONS,
+  getDayDemand,
+  isSheetCrossLocation,
+  LOCATION_META,
+  SHIFT_TEMPLATES,
+} from './rules';
 
 export interface SolverInput {
   yearMonth: string; // YYYY-MM
@@ -18,6 +24,7 @@ export interface SolverInput {
   employees: Employee[];
   existingShifts: ShiftEntry[]; // all shifts for this month (locked ones will be preserved, unlocked generated ones replaced)
   availabilityMarks: AvailabilityMark[];
+  activeLocations?: LocationId[]; // defaults to ALL_LOCATIONS
   seed?: number; // optional seed for alternative variations
 }
 
@@ -133,8 +140,11 @@ export function generateMonthSchedule(input: SolverInput): SolverOutput {
     lockedHours.set(s.employeeId, (lockedHours.get(s.employeeId) ?? 0) + s.hours);
   }
 
-  // Build list of remaining open slots for all open days across all 3 locations
-  const locations: LocationId[] = ['arkadia', 'mokotow', 'lodz'];
+  // Build list of remaining open slots for all open days across active locations
+  const locations: LocationId[] =
+    input.activeLocations && input.activeLocations.length > 0
+      ? input.activeLocations
+      : ALL_LOCATIONS;
   const shiftTypes: Array<Exclude<ShiftType, 'custom'>> = ['first', 'second', 'middle'];
 
   const slots: SlotNeed[] = [];
@@ -234,10 +244,13 @@ export function generateMonthSchedule(input: SolverInput): SolverOutput {
     (e) =>
       isRegularStaff(e) &&
       (e.allowedLocations.includes('arkadia') || e.allowedLocations.includes('mokotow')) &&
-      !e.allowedLocations.includes('lodz')
+      !e.allowedLocations.includes('lodz') &&
+      !e.allowedLocations.includes('manufaktura')
   );
   const lodzPool = input.employees.filter(
-    (e) => isRegularStaff(e) && e.allowedLocations.includes('lodz')
+    (e) =>
+      isRegularStaff(e) &&
+      (e.allowedLocations.includes('lodz') || e.allowedLocations.includes('manufaktura'))
   );
 
   // Estimate target hours for regular employees in each pool
@@ -254,7 +267,8 @@ export function generateMonthSchedule(input: SolverInput): SolverOutput {
       const inLoc = e.allowedLocations.some((l) => locs.includes(l));
       if (!inLoc) continue;
       if (e.isManager && e.maxHours) {
-        const share = locs.includes('lodz') ? 25 : 55;
+        const isLodzSide = locs.includes('lodz') || locs.includes('manufaktura');
+        const share = isLodzSide ? 35 : 45;
         reserved += Math.min(e.maxHours, share);
       } else if (e.minHours && e.minHours > 160) {
         reserved += e.minHours + 3;
@@ -267,7 +281,7 @@ export function generateMonthSchedule(input: SolverInput): SolverOutput {
   };
 
   const warsawTarget = estimatePoolTarget(warsawPool, ['arkadia', 'mokotow']);
-  const lodzTarget = estimatePoolTarget(lodzPool, ['lodz']);
+  const lodzTarget = estimatePoolTarget(lodzPool, ['lodz', 'manufaktura']);
 
   const getEmployeeTarget = (emp: Employee): number => {
     if (emp.isManager && emp.minHours && emp.maxHours) {
@@ -279,7 +293,8 @@ export function generateMonthSchedule(input: SolverInput): SolverOutput {
     if (emp.allowedWeekdays) {
       return 110;
     }
-    const poolT = emp.homeLocation === 'lodz' ? lodzTarget : warsawTarget;
+    const isLodzHome = emp.homeLocation === 'lodz' || emp.homeLocation === 'manufaktura';
+    const poolT = isLodzHome ? lodzTarget : warsawTarget;
     return Math.min(emp.maxHours ?? 200, Math.max(emp.minHours ?? 145, poolT));
   };
 
@@ -355,9 +370,18 @@ export function generateMonthSchedule(input: SolverInput): SolverOutput {
     const ratio = after / Math.max(40, target);
     score += ratio * 220;
 
-    // 5. Prefer home location (avoid unnecessary magenta cross-location moves in Warsaw)
+    // 5. Prefer home location & home city (keeps Sofiia mostly at Manufaktura, gives Iwona priority at Arkadia, lets Valeriia flex across all 4)
     if (emp.homeLocation !== slot.location) {
-      score += emp.isManager ? 18 : 65;
+      if (emp.isManager) {
+        score += 12;
+      } else {
+        const sameCity =
+          LOCATION_META[emp.homeLocation].city === LOCATION_META[slot.location].city;
+        score += sameCity ? 60 : 140;
+      }
+    } else if (emp.allowedLocations.length === 1) {
+      // Single-location employee (e.g. Iwona Kawka -> Arkadia only) gets priority at their sole location
+      score -= 45;
     }
 
     // 6. Mild preference against very long consecutive streaks (>5 days in a row)
@@ -488,7 +512,13 @@ export function generateMonthSchedule(input: SolverInput): SolverOutput {
       } else {
         const emp = empById.get(s.assignedEmployeeId)!;
         if (emp.homeLocation !== s.location) {
-          cost += emp.isManager ? 4 : 18;
+          if (emp.isManager) {
+            cost += 3;
+          } else {
+            const sameCity =
+              LOCATION_META[emp.homeLocation].city === LOCATION_META[s.location].city;
+            cost += sameCity ? 18 : 42;
+          }
         }
       }
     }
@@ -612,9 +642,6 @@ export function generateMonthSchedule(input: SolverInput): SolverOutput {
     if (slot.assignedEmployeeId) {
       const emp = empById.get(slot.assignedEmployeeId)!;
       const tpl = SHIFT_TEMPLATES[slot.location][slot.shiftType];
-      const isWarsawCross =
-        (emp.homeLocation === 'arkadia' && slot.location === 'mokotow') ||
-        (emp.homeLocation === 'mokotow' && slot.location === 'arkadia');
       generatedShifts.push({
         employeeId: emp.id,
         date: slot.date,
@@ -625,7 +652,7 @@ export function generateMonthSchedule(input: SolverInput): SolverOutput {
         hours: tpl.hours,
         origin: 'generated',
         locked: false,
-        isCrossLocation: isWarsawCross,
+        isCrossLocation: isSheetCrossLocation(emp, slot.location),
       });
     } else {
       // Explain why slot could not be filled

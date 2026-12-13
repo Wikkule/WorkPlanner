@@ -45,113 +45,203 @@ function hhmmToExcelFraction(hhmm: string): number {
   return parseTimeToMinutes(hhmm) / (24 * 60);
 }
 
-interface ExportColumnSlot {
+export interface ExportColumnSlot {
   kind: 'date' | 'emp' | 'blank_block';
   col: number; // 1-indexed start column
   employee?: Employee;
-  sectionTitle?: string;
+  homeSection?: LocationId;
+  isNewHeader?: boolean; // true when a UI-added employee is placed into a previously blank 4-col block
 }
 
 /**
  * Resolves the exact column plan matching the original Google Sheet layout
- * (including intermediate Dzień columns like Z and unused 4-column employee blocks like AU-AX, BC-BF).
+ * (including trailing Dzień column, section boundaries like Z1=MOKOTÓW / Z1=Manufaktura,
+ * and unused 4-column employee blocks).
  */
-function buildColumnPlan(
+export function buildColumnPlan(
   city: CityId,
   employees: Employee[],
   layout?: SheetLayoutMeta | null
-): { slots: ExportColumnSlot[]; maxCol: number } {
+): {
+  slots: ExportColumnSlot[];
+  maxCol: number;
+  sectionHeaders: Array<{ col: number; title: string; location: LocationId }>;
+} {
   const empById = new Map(employees.map((e) => [e.id, e]));
 
   if (layout && layout.employeeCols.length > 0) {
     const slots: ExportColumnSlot[] = [];
     const dateSet = new Set(layout.dateCols);
     const empMap = new Map(layout.employeeCols.map((ec) => [ec.col, ec]));
-    const blankSet = new Set(layout.blankBlockCols);
+    const inLayoutIds = new Set(layout.employeeCols.map((ec) => ec.employeeId));
 
+    // Determine secondary section boundary column (e.g. Z=26 for MOKOTÓW or Manufaktura)
+    const secondLoc: LocationId = city === 'warsaw' ? 'mokotow' : 'manufaktura';
+    const firstLoc: LocationId = city === 'warsaw' ? 'arkadia' : 'lodz';
+    const secondHeader = layout.sectionHeaders.find((sh) => sh.location === secondLoc);
+    const secondStartCol = secondHeader?.col ?? 9999;
+
+    // Find any active UI-added employees for this city who are not yet in the sheet's Row 2
+    const extraCityEmps = employees.filter((e) => {
+      if (inLayoutIds.has(e.id)) return false;
+      if (city === 'warsaw') {
+        return e.homeLocation === 'arkadia' || e.homeLocation === 'mokotow';
+      }
+      return e.homeLocation === 'lodz' || e.homeLocation === 'manufaktura';
+    });
+
+    // Assign extra UI employees into matching blankBlockCols if available
+    const blankAssignment = new Map<number, Employee>();
+    const unplacedExtras: Employee[] = [];
+    for (const extra of extraCityEmps) {
+      const wantSecond = extra.homeLocation === secondLoc;
+      const candidateCol =
+        layout.blankBlockCols.find(
+          (bc) =>
+            !blankAssignment.has(bc) &&
+            (wantSecond ? bc >= secondStartCol : bc < secondStartCol)
+        ) ?? layout.blankBlockCols.find((bc) => !blankAssignment.has(bc));
+      if (candidateCol !== undefined) {
+        blankAssignment.set(candidateCol, extra);
+      } else {
+        unplacedExtras.push(extra);
+      }
+    }
+
+    const blankSet = new Set(layout.blankBlockCols);
     let col = 1;
-    let dateIdx = 0;
     while (col <= layout.maxCol) {
       if (dateSet.has(col)) {
-        const title =
-          city === 'warsaw'
-            ? dateIdx === 0
-              ? 'ARKADIA'
-              : dateIdx === 1
-                ? 'MOKOTÓW'
-                : undefined
-            : dateIdx === 0
-              ? 'Port Łódź'
-              : undefined;
-        slots.push({ kind: 'date', col, sectionTitle: title });
-        dateIdx++;
+        // If there are still unplaced extra employees and we reached the trailing Dzień col, insert them before it
+        if (col > 1 && unplacedExtras.length > 0) {
+          // handled after loop if needed, or keep exact sheet width when blank blocks exist
+        }
+        slots.push({ kind: 'date', col });
         col += 1;
       } else if (empMap.has(col)) {
         const ec = empMap.get(col)!;
         const emp = empById.get(ec.employeeId);
         if (emp) {
-          slots.push({ kind: 'emp', col, employee: emp });
+          slots.push({ kind: 'emp', col, employee: emp, homeSection: ec.homeSection });
         } else {
-          slots.push({ kind: 'blank_block', col });
+          slots.push({ kind: 'blank_block', col, homeSection: ec.homeSection });
         }
         col += 4;
       } else if (blankSet.has(col)) {
-        slots.push({ kind: 'blank_block', col });
+        const assignedExtra = blankAssignment.get(col);
+        const blockSection: LocationId = col >= secondStartCol ? secondLoc : firstLoc;
+        if (assignedExtra) {
+          slots.push({
+            kind: 'emp',
+            col,
+            employee: assignedExtra,
+            homeSection: blockSection,
+            isNewHeader: true,
+          });
+        } else {
+          slots.push({ kind: 'blank_block', col, homeSection: blockSection });
+        }
         col += 4;
       } else {
         col += 1;
       }
     }
-    return { slots, maxCol: layout.maxCol };
+
+    let finalMaxCol = layout.maxCol;
+    for (const extra of unplacedExtras) {
+      const startCol = finalMaxCol + 1;
+      slots.push({
+        kind: 'emp',
+        col: startCol,
+        employee: extra,
+        homeSection: extra.homeLocation,
+        isNewHeader: true,
+      });
+      finalMaxCol += 4;
+    }
+
+    const sectionHeaders =
+      layout.sectionHeaders.length > 0
+        ? layout.sectionHeaders
+        : [
+            {
+              col: 2,
+              title: city === 'warsaw' ? 'ARKADIA' : 'Port Łódź',
+              location: firstLoc,
+            },
+          ];
+
+    return { slots, maxCol: finalMaxCol, sectionHeaders };
   }
 
-  // Fallback layout when no original workbook was parsed
-  const sections: Array<{ title: string; list: Employee[] }> =
+  // Fallback layout when no original workbook was parsed (matches real Google Sheets structure:
+  // Col A = Dzień, Section 1 employees, Section 2 employees, trailing Dzień col)
+  const sections: Array<{ title: string; location: LocationId; list: Employee[] }> =
     city === 'warsaw'
       ? [
           {
             title: 'ARKADIA',
+            location: 'arkadia',
             list: employees.filter(
               (e) =>
-                e.homeLocation === 'arkadia' ||
-                e.sheetColumns?.warsaw?.section === 'arkadia'
+                e.sheetColumns?.warsaw?.section === 'arkadia' ||
+                (!e.sheetColumns?.warsaw && e.homeLocation === 'arkadia')
             ),
           },
           {
             title: 'MOKOTÓW',
+            location: 'mokotow',
             list: employees.filter(
               (e) =>
-                e.homeLocation === 'mokotow' &&
-                e.sheetColumns?.warsaw?.section !== 'arkadia'
+                e.sheetColumns?.warsaw?.section === 'mokotow' ||
+                (!e.sheetColumns?.warsaw &&
+                  e.homeLocation !== 'arkadia' &&
+                  (e.homeLocation === 'mokotow' || e.allowedLocations.includes('mokotow')))
             ),
           },
         ]
       : [
           {
             title: 'Port Łódź',
+            location: 'lodz',
             list: employees.filter(
-              (e) => e.allowedLocations.includes('lodz') || e.homeLocation === 'lodz'
+              (e) =>
+                e.sheetColumns?.lodz?.section === 'lodz' ||
+                (!e.sheetColumns?.lodz &&
+                  (e.homeLocation === 'lodz' ||
+                    (e.homeLocation !== 'manufaktura' && e.allowedLocations.includes('lodz'))))
+            ),
+          },
+          {
+            title: 'Manufaktura',
+            location: 'manufaktura',
+            list: employees.filter(
+              (e) =>
+                e.sheetColumns?.lodz?.section === 'manufaktura' ||
+                (!e.sheetColumns?.lodz && e.homeLocation === 'manufaktura')
             ),
           },
         ];
 
-  const slots: ExportColumnSlot[] = [];
-  let curCol = 1;
+  const slots: ExportColumnSlot[] = [{ kind: 'date', col: 1 }];
+  const sectionHeaders: Array<{ col: number; title: string; location: LocationId }> = [];
+  let curCol = 2;
   for (const sec of sections) {
-    slots.push({ kind: 'date', col: curCol, sectionTitle: sec.title });
-    curCol += 1;
+    if (sec.list.length > 0 || sec.location === 'arkadia' || sec.location === 'lodz') {
+      sectionHeaders.push({ col: curCol, title: sec.title, location: sec.location });
+    }
     for (const emp of sec.list) {
-      slots.push({ kind: 'emp', col: curCol, employee: emp });
+      slots.push({ kind: 'emp', col: curCol, employee: emp, homeSection: sec.location });
       curCol += 4;
     }
   }
   slots.push({ kind: 'date', col: curCol });
-  return { slots, maxCol: curCol };
+  return { slots, maxCol: curCol, sectionHeaders };
 }
 
-function isShiftInCity(shift: ShiftEntry | undefined, city: CityId): shift is ShiftEntry {
+export function isShiftInCity(shift: ShiftEntry | undefined, city: CityId): shift is ShiftEntry {
   if (!shift) return false;
-  if (city === 'lodz') return shift.location === 'lodz';
+  if (city === 'lodz') return shift.location === 'lodz' || shift.location === 'manufaktura';
   return shift.location === 'arkadia' || shift.location === 'mokotow';
 }
 
@@ -256,7 +346,10 @@ export function buildGoogleSheetsClipboardPayload(params: {
         marks.some((m) => m.kind === 'other_city' && (m.city === 'all' || m.city === city));
 
       if (inCity) {
-        const timeBg = shift.isCrossLocation ? '#ff00ff' : '#ffcccc';
+        const isCrossForSlot = slot.homeSection
+          ? shift.location !== slot.homeSection
+          : shift.isCrossLocation;
+        const timeBg = isCrossForSlot ? '#ff00ff' : '#ffcccc';
         setCell(slot.col, shift.start, timeBg);
         setCell(slot.col + 1, shift.end, timeBg);
         setCell(slot.col + 2, formula, hrsBg);
@@ -351,7 +444,7 @@ export function buildScheduleXlsx(params: {
   layout?: SheetLayoutMeta | null;
 }): Uint8Array {
   const { city, days, employees, shifts, availabilityMarks, layout } = params;
-  const { slots } = buildColumnPlan(city, employees, layout);
+  const { slots, sectionHeaders } = buildColumnPlan(city, employees, layout);
 
   const empShiftMap = new Map<string, ShiftEntry>();
   for (const s of shifts) {
@@ -367,15 +460,13 @@ export function buildScheduleXlsx(params: {
 
   const rowsXml: string[] = [];
 
-  // Row 1: Section headers (ARKADIA, MOKOTÓW / Port Łódź)
+  // Row 1: Section headers (ARKADIA, MOKOTÓW / Port Łódź, Manufaktura)
   const r1Cells: string[] = [];
-  for (const p of slots) {
-    if (p.kind === 'date' && p.sectionTitle) {
-      const ref = `${colIndexToLetters(p.col + 1)}1`;
-      r1Cells.push(
-        `<c r="${ref}" t="inlineStr" s="1"><is><t>${xmlEscape(p.sectionTitle)}</t></is></c>`
-      );
-    }
+  for (const sh of sectionHeaders) {
+    const ref = `${colIndexToLetters(sh.col)}1`;
+    r1Cells.push(
+      `<c r="${ref}" t="inlineStr" s="1"><is><t>${xmlEscape(sh.title)}</t></is></c>`
+    );
   }
   rowsXml.push(`<row r="1">${r1Cells.join('')}</row>`);
 
@@ -442,7 +533,10 @@ export function buildScheduleXlsx(params: {
         marks.some((m) => m.kind === 'other_city' && (m.city === 'all' || m.city === city));
 
       if (shiftInThisCity) {
-        const timeStyle = shift.isCrossLocation ? 6 : 4;
+        const isCrossForSlot = p.homeSection
+          ? shift.location !== p.homeSection
+          : shift.isCrossLocation;
+        const timeStyle = isCrossForSlot ? 6 : 4;
         const sFrac = hhmmToExcelFraction(shift.start);
         const eFrac = hhmmToExcelFraction(shift.end);
         const hFrac = Math.max(0, eFrac - sFrac);

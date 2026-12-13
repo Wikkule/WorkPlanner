@@ -1,18 +1,23 @@
 import React, { useMemo } from 'react';
 import { AlertTriangle, CheckCircle2 } from 'lucide-react';
 import type { DayInfo, Employee, LocationId, ShiftEntry } from '../types/schedule';
-import { getDayDemand, LOCATION_META } from '../lib/rules';
+import { ALL_LOCATIONS, getDayDemand, LOCATION_META } from '../lib/rules';
 import { WEEKDAY_SHORT_PL } from '../lib/polishCalendar';
 
 interface CoverageViewProps {
   days: DayInfo[];
   employees: Employee[];
   shifts: ShiftEntry[];
+  activeLocations?: LocationId[];
 }
 
-const LOCATIONS: LocationId[] = ['arkadia', 'mokotow', 'lodz'];
-
-export const CoverageView: React.FC<CoverageViewProps> = ({ days, employees, shifts }) => {
+export const CoverageView: React.FC<CoverageViewProps> = ({
+  days,
+  employees,
+  shifts,
+  activeLocations = ALL_LOCATIONS,
+}) => {
+  const locationsToShow = activeLocations.length > 0 ? activeLocations : ALL_LOCATIONS;
   const empById = useMemo(
     () => new Map(employees.map((e) => [e.id, e])),
     [employees]
@@ -35,7 +40,8 @@ export const CoverageView: React.FC<CoverageViewProps> = ({ days, employees, shi
         <div>
           <h2 className="text-sm font-semibold text-slate-800">Daily Staffing Coverage</h2>
           <p className="text-xs text-slate-500">
-            Verify required headcount per shift (1st / Mid / 2nd) at Arkadia, Mokotów, and Port Łódź.
+            Verify required headcount per shift (1st / Mid / 2nd) across{' '}
+            {locationsToShow.map((loc) => LOCATION_META[loc].name).join(', ')}.
           </p>
         </div>
       </div>
@@ -45,7 +51,7 @@ export const CoverageView: React.FC<CoverageViewProps> = ({ days, employees, shi
           <thead className="sticky top-0 z-10 bg-slate-100 text-slate-700">
             <tr>
               <th className="text-left px-3 py-2 border-b border-r border-slate-200 w-28">Date</th>
-              {LOCATIONS.map((loc) => (
+              {locationsToShow.map((loc) => (
                 <th
                   key={loc}
                   className="text-left px-3 py-2 border-b border-r border-slate-200 min-w-[260px]"
@@ -83,7 +89,7 @@ export const CoverageView: React.FC<CoverageViewProps> = ({ days, employees, shi
                     )}
                   </td>
 
-                  {LOCATIONS.map((loc) => {
+                  {locationsToShow.map((loc) => {
                     const list = shiftsByDateLoc.get(`${day.date}__${loc}`) ?? [];
                     if (!day.isOpen && list.length === 0) {
                       return (
